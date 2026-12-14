@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FDTD 光子模擬 FDTD Photonics</title>
+<style>
+:root{--bg:#0d1020;--panel:#181d36;--panel2:#222a4a;--ink:#eef0ff;--mut:#a7aed6;--acc:#7c6cff;--acc2:#38e1c6;--bad:#ff6b81;--line:#333d6e}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 8px;max-width:1080px;margin:auto}h1{margin:0;font-size:1.65rem}h1 span{color:var(--acc2);font-size:1rem;display:block;letter-spacing:.05em}
+.sub{color:var(--mut);margin:.4rem 0}.wrap{max-width:1080px;margin:auto;padding:10px 16px 28px;display:grid;gap:14px}
+@media(min-width:880px){.cols{grid-template-columns:320px 1fr}.two{grid-template-columns:1fr 1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}.card h2{font-size:1.02rem;margin:.1rem 0 .7rem;color:var(--acc2)}
+label{display:block;font-size:.88rem;color:var(--mut);margin:.65rem 0 .15rem}label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}select{width:100%;padding:8px;border-radius:8px;background:var(--panel2);color:var(--ink);border:1px solid var(--line)}
+button{background:var(--acc);color:#fff;border:0;border-radius:9px;padding:9px 13px;font-weight:700;cursor:pointer;margin:4px 4px 0 0}
+button.ghost{background:var(--panel2);color:var(--ink);border:1px solid var(--line)}button.on{outline:2px solid var(--acc2)}
+canvas{width:100%;height:auto;display:block;background:#05060f;border-radius:10px;border:1px solid var(--line);touch-action:none}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:8px}.stat{background:var(--panel2);border-radius:10px;padding:9px}.stat small{color:var(--mut);display:block}.stat b{font-size:1.05rem;font-variant-numeric:tabular-nums}
+.warn{border-left:4px solid var(--acc2);background:#122a2c;padding:10px 12px;border-radius:8px;font-size:.9rem}.note{color:var(--mut);font-size:.88rem}
+footer{max-width:1080px;margin:auto;padding:0 16px 30px;color:var(--mut);font-size:.85rem}
+</style>
+</head>
+<body>
+<header>
+<h1>FDTD 光子模擬<span>FDTD PHOTONICS — 2D YEE-GRID MAXWELL SOLVER</span></h1>
+<p class="sub">在 Yee 網格上直接積分 Maxwell 旋度方程（TM<sub>z</sub>：E<sub>z</sub>, H<sub>x</sub>, H<sub>y</sub>），自己畫波導與共振腔，看脈衝如何傳播、反射與被邊界吸收。</p>
+<p class="warn">⚠️ 教學模型標示：歸一化單位（c=1, Δx=1）、二維 TM<sub>z</sub>、非色散介電質；吸收邊界為漸變損耗層式的簡化 PML（非完整 UPML/CPML），會有少量殘餘反射。數值色散使短波長傳播速度略低於 c。不可用於光子元件設計簽核。</p>
+</header>
+<main class="wrap">
+<div class="wrap cols" style="padding:0">
+<section class="card">
+<h2>光源與結構</h2>
+<label>預設結構</label>
+<select id="preset">
+<option value="waveguide" selected>直波導（ε=6 芯層）</option>
+<option value="bend">90° 彎曲波導</option>
+<option value="ring">環形共振腔耦合</option>
+<option value="lens">介電透鏡聚焦</option>
+<option value="slab">介電平板反射</option>
+<option value="empty">空無一物（自由空間）</option>
+</select>
+<label>光源類型</label>
+<select id="srcType">
+<option value="pulse" selected>高斯脈衝（寬頻）</option>
+<option value="cw">連續波 CW（單頻）</option>
+</select>
+<label>中心頻率 f（每步週期）<b id="vF"></b></label>
+<input id="freq" type="range" min="0.02" max="0.18" step="0.005" value="0.07">
+<label>介電常數 ε（畫筆）<b id="vEps"></b></label>
+<input id="eps" type="range" min="1.5" max="12" step="0.5" value="6">
+<label>畫筆半徑（格）<b id="vBrush"></b></label>
+<input id="brush" type="range" min="1" max="10" step="1" value="4">
+<label>PML 厚度（格）<b id="vPml"></b></label>
+<input id="pml" type="range" min="0" max="20" step="1" value="12">
+<div>
+<button id="play">▶ 播放</button><button id="step" class="ghost">單步 ×10</button><button id="reset" class="ghost">重置場</button>
+</div>
+<div>
+<button id="drawMat" class="ghost on">✏️ 畫介電質</button><button id="drawAir" class="ghost">🧽 擦成空氣</button><button id="clear" class="ghost">清除結構</button>
+</div>
+<p class="note">在右圖上拖曳即可繪製/擦除介電質（繪製時自動暫停）。黃點為光源，青點為探針。把 PML 設為 0 可看到硬邊界（PEC）反射回來的波。</p>
+</section>
+<section class="card">
+<h2>E<sub>z</sub> 場分布（紅正 / 藍負，灰階為介電質）</h2>
+<canvas id="cv" width="640" height="440"></canvas>
+<div class="stats" id="stats" style="margin-top:10px"></div>
+</section>
+</div>
+<section class="card">
+<h2>探針時域波形與頻譜（DFT）</h2>
+<canvas id="cvProbe" width="980" height="260"></canvas>
+<p class="note">左：探針處 E<sub>z</sub>(t)。右：其離散傅立葉頻譜 |E(f)| — 脈衝光源呈寬頻高斯形，CW 則集中於單一頻率；共振腔會在共振頻率留下尖峰。</p>
+</section>
+<section class="card">
+<h2>模型說明</h2>
+<p class="note">
+<strong>Yee 網格</strong>：E 與 H 在空間/時間上交錯半格，蛙跳（leapfrog）更新：
+H<sub>x</sub> ← H<sub>x</sub> − (Δt/μ)∂E<sub>z</sub>/∂y，
+H<sub>y</sub> ← H<sub>y</sub> + (Δt/μ)∂E<sub>z</sub>/∂x，
+E<sub>z</sub> ← E<sub>z</sub> + (Δt/ε)(∂H<sub>y</sub>/∂x − ∂H<sub>x</sub>/∂y)。
+<strong>CFL 穩定條件</strong>：Δt ≤ Δx/(c√2)（二維）；本頁取 Courant 數 S=0.99。
+<strong>PML</strong>：邊界層內電導率 σ 以三次方漸增，E/H 更新同時加入匹配損耗（簡化版），使波在到達硬邊界前衰減。
+介電質中波速 v=c/√ε、波長縮短 √ε 倍 — 在波導芯層內可直接觀察。
+</p>
+</section>
+</main>
+<footer><p>免責聲明：本網站為非營利教育用途，僅供學習與示範。模擬為簡化教學模型，不構成光子元件設計或工程建議。</p></footer>
+<script>
+(function(){
+'use strict';
+var SQRT2=Math.sqrt(2);
+function clamp(x,a,b){return Math.max(a,Math.min(b,x));}
+function cflDt(dx,c,S){return (S==null?0.99:S)*(dx==null?1:dx)/((c==null?1:c)*SQRT2);}
+function isStable(dt,dx,c){return dt<=((dx==null?1:dx)/((c==null?1:c)*SQRT2))*1.0000001;}
+function gaussianPulse(t,t0,width,freq){
+  var u=(t-t0)/(width||18);
+  return Math.exp(-u*u)*Math.sin(2*Math.PI*(freq||0.07)*(t-t0));
+}
+function dftSpectrum(series,dt){
+  var n=series.length,out=[],half=Math.floor(n/2);
+  for(var k=0;k<=half;k++){
+    var re=0,im=0;
+    for(var i=0;i<n;i++){var a=-2*Math.PI*k*i/n;re+=series[i]*Math.cos(a);im+=series[i]*Math.sin(a);}
+    out.push({f:k/(n*(dt||1)),mag:Math.sqrt(re*re+im*im)/Math.max(1,n)});
+  }
+  return out;
+}
+function createSim(o){
+  o=o||{};
+  var nx=o.nx||128,ny=o.ny||88,pml=o.pml==null?12:o.pml;
+  var dt=o.dt||cflDt(1,1,o.courant);
+  var ez=new Float64Array(nx*ny),hx=new Float64Array(nx*ny),hy=new Float64Array(nx*ny);
+  var eps=new Float64Array(nx*ny),ca=new Float64Array(nx*ny),cb=new Float64Array(nx*ny);
+  var da=new Float64Array(nx*ny),db=new Float64Array(nx*ny);
+  var src=o.source||{x:22,y:Math.floor(ny/2),type:'pulse',freq:0.07};
+  var probe=o.probe||{x:nx-26,y:Math.floor(ny/2)};
+  var probeSeries=[],time=0,stepCount=0;
+  function sigmaAt(x,y){
+    if(pml<=0)return 0;
+    var d=Math.min(x,y,nx-1-x,ny-1-y);
+    if(d>=pml)return 0;
+    var u=(pml-d)/pml;               /* 0 在內緣 -> 1 在外緣 */
+    return 1.6*u*u*u;                 /* 漸變損耗（簡化 PML） */
+  }
+  function refreshCoeffs(){
+    for(var y=0;y<ny;y++)for(var x=0;x<nx;x++){
+      var i=y*nx+x,s=sigmaAt(x,y),e=eps[i];
+      var a=s*dt/(2*e);
+      ca[i]=(1-a)/(1+a);cb[i]=(dt/e)/(1+a);
+      var sm=s; /* 磁損耗匹配 σ*/ /* sigma* = sigma*mu/eps 近似取同量級 */
+      var b=sm*dt/2;
+      da[i]=(1-b)/(1+b);db[i]=dt/(1+b);
+    }
+  }
+  function fillEps(v){for(var i=0;i<eps.length;i++)eps[i]=v;refreshCoeffs();}
+  fillEps(1);
+  function idx(x,y){return y*nx+x;}
+  function setEpsRect(x0,y0,x1,y1,v){
+    for(var y=Math.max(0,y0);y<=Math.min(ny-1,y1);y++)
+      for(var x=Math.max(0,x0);x<=Math.min(nx-1,x1);x++)eps[idx(x,y)]=v;
+    refreshCoeffs();
+  }
+  function setEpsCircle(cx,cy,r,v){
+    for(var y=Math.max(0,Math.floor(cy-r));y<=Math.min(ny-1,Math.ceil(cy+r));y++)
+      for(var x=Math.max(0,Math.floor(cx-r));x<=Math.min(nx-1,Math.ceil(cx+r));x++)
+        if((x-cx)*(x-cx)+(y-cy)*(y-cy)<=r*r)eps[idx(x,y)]=v;
+    refreshCoeffs();
+  }
+  function setEpsRing(cx,cy,rOut,rIn,v){
+    for(var y=Math.max(0,Math.floor(cy-rOut));y<=Math.min(ny-1,Math.ceil(cy+rOut));y++)
+      for(var x=Math.max(0,Math.floor(cx-rOut));x<=Math.min(nx-1,Math.ceil(cx+rOut));x++){
+        var d2=(x-cx)*(x-cx)+(y-cy)*(y-cy);
+        if(d2<=rOut*rOut&&d2>=rIn*rIn)eps[idx(x,y)]=v;}
+    refreshCoeffs();
+  }
+  function preset(name){
+    fillEps(1);var cy=Math.floor(ny/2);
+    if(name==='waveguide'){setEpsRect(8,cy-5,nx-9,cy+5,6);}
+    else if(name==='bend'){setEpsRect(8,cy+14,Math.floor(nx*0.55),cy+24,6);
+      setEpsRect(Math.floor(nx*0.55)-5,10,Math.floor(nx*0.55)+5,cy+24,6);
+      src={x:20,y:cy+19,type:src.type,freq:src.freq};probe={x:Math.floor(nx*0.55),y:20};}
+    else if(name==='ring'){setEpsRect(8,cy+16,nx-9,cy+25,6);
+      setEpsRing(Math.floor(nx*0.55),cy-4,17,10,6);
+      src={x:20,y:cy+20,type:src.type,freq:src.freq};probe={x:nx-26,y:cy+20};}
+    else if(name==='lens'){setEpsCircle(Math.floor(nx*0.45),cy,24,2.6);
+      src={x:16,y:cy,type:src.type,freq:src.freq};probe={x:nx-24,y:cy};}
+    else if(name==='slab'){setEpsRect(Math.floor(nx*0.55),8,Math.floor(nx*0.55)+14,ny-9,9);}
+    else{src={x:22,y:cy,type:src.type,freq:src.freq};probe={x:nx-26,y:cy};}
+    if(name==='waveguide'||name==='slab'||name==='empty'){
+      src={x:22,y:cy,type:src.type,freq:src.freq};probe={x:nx-26,y:cy};}
+    refreshCoeffs();
+  }
+  function sourceValue(t){
+    if(src.type==='cw'){
+      var ramp=Math.min(1,t/60);
+      return ramp*Math.sin(2*Math.PI*src.freq*t);
+    }
+    return gaussianPulse(t,55,20,src.freq);
+  }
+  function stepOnce(){
+    var x,y,i;
+    for(y=0;y<ny-1;y++)for(x=0;x<nx;x++){i=idx(x,y);
+      hx[i]=da[i]*hx[i]-db[i]*(ez[idx(x,y+1)]-ez[i]);}
+    for(y=0;y<ny;y++)for(x=0;x<nx-1;x++){i=idx(x,y);
+      hy[i]=da[i]*hy[i]+db[i]*(ez[idx(x+1,y)]-ez[i]);}
+    for(y=1;y<ny-1;y++)for(x=1;x<nx-1;x++){i=idx(x,y);
+      ez[i]=ca[i]*ez[i]+cb[i]*((hy[i]-hy[idx(x-1,y)])-(hx[i]-hx[idx(x,y-1)]));}
+    /* PEC 硬邊界 */
+    for(x=0;x<nx;x++){ez[idx(x,0)]=0;ez[idx(x,ny-1)]=0;}
+    for(y=0;y<ny;y++){ez[idx(0,y)]=0;ez[idx(nx-1,y)]=0;}
+    ez[idx(src.x,src.y)]+=2.2*sourceValue(stepCount);
+    probeSeries.push(ez[idx(probe.x,probe.y)]);
+    if(probeSeries.length>2048)probeSeries.shift();
+    stepCount++;time+=dt;
+  }
+  function step(n){for(var i=0;i<(n||1);i++)stepOnce();}
+  function energy(){
+    var s=0;for(var i=0;i<ez.length;i++)s+=eps[i]*ez[i]*ez[i]+hx[i]*hx[i]+hy[i]*hy[i];
+    return 0.5*s;
+  }
+  function maxAbs(){var m=0;for(var i=0;i<ez.length;i++){var a=Math.abs(ez[i]);if(a>m)m=a;}return m;}
+  function resetField(){ez.fill(0);hx.fill(0);hy.fill(0);probeSeries.length=0;stepCount=0;time=0;}
+  return{nx:nx,ny:ny,dt:dt,ez:ez,hx:hx,hy:hy,eps:eps,
+    get source(){return src;},set source(v){src=v;},
+    get probe(){return probe;},set probe(v){probe=v;},
+    get pml(){return pml;},set pml(v){pml=v;refreshCoeffs();},
+    get stepCount(){return stepCount;},get time(){return time;},
+    probeSeries:probeSeries,step:step,energy:energy,maxAbs:maxAbs,
+    setEpsRect:setEpsRect,setEpsCircle:setEpsCircle,setEpsRing:setEpsRing,
+    fillEps:fillEps,preset:preset,resetField:resetField,sigmaAt:sigmaAt,
+    ezAt:function(x,y){return ez[idx(x,y)];},epsAt:function(x,y){return eps[idx(x,y)];}};
+}
+window.__app={cflDt:cflDt,isStable:isStable,gaussianPulse:gaussianPulse,
+  dftSpectrum:dftSpectrum,createSim:createSim,
+  presets:['waveguide','bend','ring','lens','slab','empty']};
+
+/* ---------- UI ---------- */
+var $=function(id){return document.getElementById(id);};
+var sim=createSim({nx:128,ny:88,pml:12});
+sim.preset('waveguide');
+var playing=false,raf=null,drawMode='mat',drawing=false;
+function fmt(x,d){return Number(x).toFixed(d==null?2:d);}
+function syncLabels(){
+  $('vF').textContent=fmt(parseFloat($('freq').value),3);
+  $('vEps').textContent=fmt(parseFloat($('eps').value),1);
+  $('vBrush').textContent=$('brush').value;$('vPml').textContent=$('pml').value;
+}
+function stats(){
+  var cards=[['步數',sim.stepCount],['時間 t',fmt(sim.time,1)],['Δt (CFL)',fmt(sim.dt,3)],
+    ['Courant S','0.99'],['max|Ez|',fmt(sim.maxAbs(),3)],['總能量',sim.energy().toExponential(2)],
+    ['真空波長 λ≈(格)',fmt(1/(parseFloat($('freq').value)*sim.dt),0)],
+    ['PML 厚度',sim.pml]];
+  $('stats').innerHTML=cards.map(function(c){return '<div class="stat"><small>'+c[0]+'</small><b>'+c[1]+'</b></div>';}).join('');
+}
+function draw(){
+  stats();
+  var cv=$('cv');if(!cv||!cv.getContext)return;var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,H=cv.height,sx=W/sim.nx,sy=H/sim.ny;
+  var img=ctx.createImageData(sim.nx,sim.ny);
+  for(var y=0;y<sim.ny;y++)for(var x=0;x<sim.nx;x++){
+    var i=y*sim.nx+x,e=sim.ez[i],ep=sim.eps[i],o=i*4;
+    var base=ep>1.05?46+Math.min(70,(ep-1)*9):10;
+    var v=clamp(e,-1,1);
+    img.data[o]=clamp(base+(v>0?v*230:0),0,255);
+    img.data[o+1]=clamp(base+Math.abs(v)*40,0,255);
+    img.data[o+2]=clamp(base+(v<0?-v*230:14),0,255);
+    img.data[o+3]=255;
+  }
+  var off=document.createElement('canvas');off.width=sim.nx;off.height=sim.ny;
+  var octx=off.getContext('2d');if(!octx)return;octx.putImageData(img,0,0);
+  ctx.imageSmoothingEnabled=true;ctx.drawImage(off,0,0,W,H);
+  if(sim.pml>0){ctx.strokeStyle='rgba(56,225,198,.5)';ctx.setLineDash([5,4]);
+    ctx.strokeRect(sim.pml*sx,sim.pml*sy,W-2*sim.pml*sx,H-2*sim.pml*sy);ctx.setLineDash([]);}
+  ctx.fillStyle='#ffd166';ctx.beginPath();ctx.arc(sim.source.x*sx,sim.source.y*sy,5,0,7);ctx.fill();
+  ctx.fillStyle='#38e1c6';ctx.beginPath();ctx.arc(sim.probe.x*sx,sim.probe.y*sy,5,0,7);ctx.fill();
+  drawProbe();
+}
+function drawProbe(){
+  var cv=$('cvProbe');if(!cv||!cv.getContext)return;var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle='#333d6e';ctx.strokeRect(40,12,W/2-56,H-44);ctx.strokeRect(W/2+24,12,W/2-64,H-44);
+  ctx.fillStyle='#a7aed6';ctx.font='12px system-ui';
+  ctx.fillText('探針 Ez(t)',46,26);ctx.fillText('頻譜 |E(f)|',W/2+30,26);
+  var s=sim.probeSeries;if(s.length<4)return;
+  var mx=0.01;s.forEach(function(v){mx=Math.max(mx,Math.abs(v));});
+  ctx.strokeStyle='#38e1c6';ctx.lineWidth=1.6;ctx.beginPath();
+  var n=Math.min(s.length,700),off=s.length-n;
+  for(var i=0;i<n;i++){var x=40+(W/2-56)*i/Math.max(1,n-1);
+    var y=12+(H-44)/2-(s[off+i]/mx)*(H-60)/2;i?ctx.lineTo(x,y):ctx.moveTo(x,y);}
+  ctx.stroke();
+  var spec=dftSpectrum(s.slice(-512),1),sm=1e-9;
+  spec.forEach(function(p){sm=Math.max(sm,p.mag);});
+  ctx.strokeStyle='#7c6cff';ctx.beginPath();
+  var shown=Math.min(spec.length,140);
+  for(var k=0;k<shown;k++){var x2=W/2+24+(W/2-64)*k/(shown-1);
+    var y2=12+(H-44)-(spec[k].mag/sm)*(H-64);k?ctx.lineTo(x2,y2):ctx.moveTo(x2,y2);}
+  ctx.stroke();
+}
+function loop(){
+  if(!playing)return;
+  sim.step(3);draw();
+  raf=requestAnimationFrame(loop);
+}
+function stop(){playing=false;$('play').textContent='▶ 播放';if(raf)cancelAnimationFrame(raf);}
+$('play').addEventListener('click',function(){
+  if(playing){stop();return;}playing=true;$('play').textContent='⏸ 暫停';loop();
+});
+$('step').addEventListener('click',function(){stop();sim.step(10);draw();});
+$('reset').addEventListener('click',function(){stop();sim.resetField();draw();});
+$('preset').addEventListener('change',function(){
+  stop();sim.source.type=$('srcType').value;sim.source.freq=parseFloat($('freq').value);
+  sim.preset(this.value);sim.resetField();draw();
+});
+$('srcType').addEventListener('change',function(){sim.source.type=this.value;});
+$('freq').addEventListener('input',function(){sim.source.freq=parseFloat(this.value);syncLabels();stats();});
+$('eps').addEventListener('input',syncLabels);
+$('brush').addEventListener('input',syncLabels);
+$('pml').addEventListener('input',function(){sim.pml=parseInt(this.value,10);syncLabels();draw();});
+$('drawMat').addEventListener('click',function(){drawMode='mat';this.classList.add('on');$('drawAir').classList.remove('on');});
+$('drawAir').addEventListener('click',function(){drawMode='air';this.classList.add('on');$('drawMat').classList.remove('on');});
+$('clear').addEventListener('click',function(){stop();sim.fillEps(1);sim.resetField();draw();});
+function paint(ev){
+  var cv=$('cv'),r=cv.getBoundingClientRect();
+  var x=Math.floor((ev.clientX-r.left)/r.width*sim.nx);
+  var y=Math.floor((ev.clientY-r.top)/r.height*sim.ny);
+  var v=drawMode==='mat'?parseFloat($('eps').value):1;
+  sim.setEpsCircle(x,y,parseInt($('brush').value,10),v);
+  draw();
+}
+var cvEl=$('cv');
+cvEl.addEventListener('pointerdown',function(ev){stop();drawing=true;cvEl.setPointerCapture(ev.pointerId);paint(ev);});
+cvEl.addEventListener('pointermove',function(ev){if(drawing)paint(ev);});
+cvEl.addEventListener('pointerup',function(){drawing=false;});
+syncLabels();sim.step(90);draw();
+})();
+</script>
+</body>
+</html>
